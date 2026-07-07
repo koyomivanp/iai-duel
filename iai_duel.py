@@ -61,8 +61,8 @@ JITTER = 0.4
 CPU_CLEAR = 5           # この人数を倒せばCPU戦クリア
 # 突破式CPUの強さ。撃破数 k が増えるほど平均反応が速くなる（5人目が最難関）。
 CPU_BASE_MEAN = 520.0   # 1人目（最弱）の平均反応(ms)
-CPU_STEP = 70.0         # 1人倒すごとに速くなる量(ms)
-CPU_MIN_MEAN = 150.0    # これより速くはならない
+CPU_STEP = 58.0         # 1人倒すごとに速くなる量(ms)
+CPU_MIN_MEAN = 280.0    # これより速くはならない（5人目で0.3秒を少し切る）
 
 
 def cpu_params(k: int) -> dict:
@@ -187,10 +187,46 @@ def _make_foul(rate: int = 22050, dur: float = 0.3) -> list[float]:
     return out
 
 
+def _make_signal(rate: int = 22050, dur: float = 0.1) -> list[float]:
+    """合図「！」— 鋭い打音（ハリセンより高く短い）。"""
+    n = int(rate * dur)
+    out = []
+    for i in range(n):
+        t = i / rate
+        env = math.exp(-t / 0.018)
+        tone = math.sin(2 * math.pi * 520 * t) * 0.7
+        crack = random.uniform(-1, 1) * 0.45
+        out.append((tone + crack) * env)
+    mx = max((abs(x) for x in out), default=1.0) or 1.0
+    return [x / mx * 0.98 for x in out]
+
+
+def _make_clear(rate: int = 22050, dur: float = 0.75) -> list[float]:
+    """突破クリアのファンファーレ。"""
+    notes = [523.25, 659.25, 783.99, 1046.5]
+    n = int(rate * dur)
+    out = [0.0] * n
+    step = n // (len(notes) + 1)
+    for j, freq in enumerate(notes):
+        start = j * step
+        seg = int(rate * 0.14)
+        for i in range(seg):
+            idx = start + i
+            if idx >= n:
+                break
+            t = i / rate
+            env = math.exp(-t / 0.09) * (1.0 - j * 0.08)
+            out[idx] += math.sin(2 * math.pi * freq * t) * env * 0.55
+    mx = max((abs(x) for x in out), default=1.0) or 1.0
+    return [x / mx * 0.92 for x in out]
+
+
 def generate_assets() -> None:
     ASSETS_DIR.mkdir(exist_ok=True)
     builders = {"wind.wav": _make_wind, "slap.wav": _make_slap,
-                "win.wav": _make_win, "lose.wav": _make_lose, "foul.wav": _make_foul}
+                "signal.wav": _make_signal, "win.wav": _make_win,
+                "lose.wav": _make_lose, "foul.wav": _make_foul,
+                "clear.wav": _make_clear}
     for fname, builder in builders.items():
         if not (ASSETS_DIR / fname).exists():
             _write_wav(ASSETS_DIR / fname, builder())
@@ -356,6 +392,239 @@ def fmt_sec(ms: int) -> str:
     return f"{ms / 1000:.3f}"
 
 
+# ===== Mobile UI（スマホゲーム風レイアウト）=====
+PALETTE = {
+    "bg": "#050508",
+    "surface": "#120A0C",
+    "surface2": "#1A1018",
+    "line": "#3A2030",
+    "accent": "#FFD54F",
+    "accent2": "#FF1744",
+    "cyan": "#4DD0E1",
+    "indigo": "#7E57C2",
+    "green": "#66BB6A",
+    "text": "#FFF8F0",
+    "muted": "#9A8A8E",
+    "blood": "#6B1018",
+    "void": "#030305",
+}
+MIN_TAP = 48
+PAGE_W = 390
+
+
+def mob_w(page: ft.Page, ratio: float = 0.92) -> float:
+    w = float(page.width or PAGE_W)
+    return max(280.0, min(w, 430.0) * ratio)
+
+
+def safe_pad(top: float = 8, bottom: float = 20, h: float = 16) -> ft.Padding:
+    return ft.Padding(h, top, h, bottom)
+
+
+def mob_card(content, **kw) -> ft.Container:
+    return ft.Container(
+        content=content,
+        bgcolor=PALETTE["surface"],
+        border_radius=16,
+        padding=16,
+        border=ft.Border.all(1, PALETTE["line"]),
+        shadow=ft.BoxShadow(blur_radius=14, color="#00000055", offset=ft.Offset(0, 4)),
+        **kw,
+    )
+
+
+def mode_tile(icon, title, subtitle, color, on_click, width=None) -> ft.Container:
+    return ft.Container(
+        width=width,
+        height=112,
+        bgcolor=PALETTE["surface2"],
+        border_radius=16,
+        padding=14,
+        border=ft.Border.all(2, color),
+        shadow=ft.BoxShadow(blur_radius=12, color=f"{color}44", offset=ft.Offset(0, 3)),
+        ink=True,
+        on_click=on_click,
+        content=ft.Row(
+            [
+                ft.Container(
+                    width=4, height=72, border_radius=2, bgcolor=color,
+                ),
+                ft.Column(
+                    [
+                        ft.Icon(icon, color=color, size=28),
+                        ft.Text(title, size=16, weight=ft.FontWeight.BOLD, color=PALETTE["text"]),
+                        ft.Text(subtitle, size=11, color=PALETTE["muted"]),
+                    ],
+                    spacing=3,
+                    expand=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.START,
+                ),
+            ],
+            spacing=10,
+        ),
+    )
+
+
+def paper_notice(
+    headline: str,
+    subline: str,
+    stamp: str,
+    accent: str,
+    width: float,
+    height: float,
+    rotate_deg: float,
+    on_click,
+) -> ft.Container:
+    """江戸の掲示板に貼られた紙（張り紙）。"""
+    rad = rotate_deg * math.pi / 180
+    pin = ft.Container(
+        width=10, height=10, border_radius=5,
+        bgcolor="#8A7A60",
+        border=ft.Border.all(1, "#5A4A30"),
+        left=width / 2 - 5, top=-5,
+    )
+    return ft.Container(
+        width=width,
+        height=height,
+        rotate=ft.Rotate(rad),
+        ink=True,
+        on_click=on_click,
+        content=ft.Stack(
+            [
+                pin,
+                ft.Container(
+                    width=width,
+                    height=height,
+                    bgcolor="#F3EBD8",
+                    border_radius=3,
+                    padding=ft.Padding(10, 14, 10, 10),
+                    border=ft.Border.all(1, "#C8B898"),
+                    shadow=ft.BoxShadow(blur_radius=10, color="#00000055",
+                                        offset=ft.Offset(3, 5)),
+                    content=ft.Column(
+                        spacing=4,
+                        controls=[
+                            ft.Row(
+                                [
+                                    ft.Container(
+                                        width=28, height=28, border_radius=14,
+                                        bgcolor=accent,
+                                        alignment=ft.Alignment(0, 0),
+                                        content=ft.Text(stamp, size=11,
+                                                        weight=ft.FontWeight.BOLD,
+                                                        color="#FFF8F0"),
+                                    ),
+                                    ft.Text(headline, size=17, weight=ft.FontWeight.BOLD,
+                                            color="#2A1810", expand=True),
+                                ],
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            ft.Container(height=1, bgcolor="#C8A878"),
+                            ft.Text(subline, size=11, color="#5A4030"),
+                            ft.Text("── 剥がして選ぶ ──", size=9, color="#9A8070"),
+                        ],
+                    ),
+                ),
+            ],
+        ),
+    )
+
+
+def edo_bulletin_board(page: ft.Page, papers: list[ft.Control]) -> ft.Container:
+    """江戸時代風の木製掲示板。"""
+    bw = mob_w(page, 0.96)
+    bh = max(520, float(page.height or 700) * 0.72)
+    return ft.Container(
+        width=bw,
+        height=bh,
+        border_radius=8,
+        clip_behavior=ft.ClipBehavior.HARD_EDGE,
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment(-1, -1),
+            end=ft.Alignment(1, 1),
+            colors=["#6B4E2E", "#4A3218", "#3A2810", "#5A4028"],
+        ),
+        border=ft.Border.all(6, "#2A1A08"),
+        shadow=ft.BoxShadow(blur_radius=20, color="#00000088", offset=ft.Offset(0, 8)),
+        content=ft.Stack(
+            controls=[
+                # 木目の筋
+                ft.Container(
+                    left=12, top=0, bottom=0, width=3, bgcolor="#3A2810AA",
+                ),
+                ft.Container(
+                    right=18, top=0, bottom=0, width=2, bgcolor="#2A1808AA",
+                ),
+                ft.Container(
+                    left=0, right=0, top=28, height=2, bgcolor="#2A1808AA",
+                ),
+                ft.Container(
+                    left=0, right=0, top=120, height=1, bgcolor="#2A1808AA",
+                ),
+                ft.Container(
+                    left=0, right=0, bottom=40, height=2, bgcolor="#2A1808AA",
+                ),
+                # 掲示板の題簽
+                ft.Container(
+                    left=0, right=0, top=10,
+                    content=ft.Text(
+                        "── 道場掲示 ──",
+                        size=13, weight=ft.FontWeight.BOLD,
+                        color="#E8D8B0", text_align=ft.TextAlign.CENTER,
+                    ),
+                    alignment=ft.Alignment(0, 0),
+                ),
+                *papers,
+            ],
+        ),
+    )
+
+
+def rank_card(rank_txt, name, value, mine: bool, value_color) -> ft.Container:
+    bg = "#1E2433" if mine else PALETTE["surface2"]
+    border = PALETTE["accent"] if mine else PALETTE["line"]
+    return ft.Container(
+        bgcolor=bg,
+        border_radius=14,
+        padding=ft.Padding(12, 10, 12, 10),
+        border=ft.Border.all(2 if mine else 1, border),
+        content=ft.Row(
+            [
+                ft.Container(
+                    width=36,
+                    content=ft.Text(rank_txt, size=16, weight=ft.FontWeight.BOLD,
+                                    color=PALETTE["accent"]),
+                ),
+                ft.Text(name, expand=True, size=15,
+                        color=PALETTE["cyan"] if mine else PALETTE["text"],
+                        weight=ft.FontWeight.BOLD if mine else None),
+                ft.Text(value, size=15, weight=ft.FontWeight.BOLD, color=value_color),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+    )
+
+
+def mobile_top_bar(page, back_label: str, back_fn, right=None) -> ft.Container:
+    return ft.Container(
+        padding=safe_pad(10, 10, 12),
+        bgcolor=PALETTE["surface"],
+        content=ft.Row(
+            [
+                ft.TextButton(
+                    back_label,
+                    style=ft.ButtonStyle(color=PALETTE["muted"]),
+                    on_click=lambda e: page.run_task(back_fn),
+                ),
+                ft.Container(expand=True),
+                *( [right] if right else [] ),
+            ],
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        ),
+    )
+
+
 # 反応時間（ms）に応じた段位。速いほど上位。
 DAN_TIERS = [
     (180, "免許皆伝", ft.Colors.AMBER),
@@ -446,12 +715,15 @@ def trace_score(duration_ms: float, avg_dist: float, length: float) -> int:
 
 
 async def main(page: ft.Page):
-    page.title = "刹那の見切り ― 居合ゴースト対戦"
+    page.title = "居合デュエル ― 刹那の見切り"
     page.theme_mode = ft.ThemeMode.DARK
     page.padding = 0
-    page.window.width = 480
-    page.window.height = 820
-    page.bgcolor = ft.Colors.BLACK
+    page.window.width = PAGE_W
+    page.window.height = 844
+    page.window_min_width = 320
+    page.window_max_width = 480
+    page.bgcolor = PALETTE["bg"]
+    page.theme = ft.Theme(color_scheme_seed=PALETTE["accent"])
 
     prefs = ft.SharedPreferences()
     player_name = (await prefs.get("iai.name")) or ""
@@ -463,15 +735,17 @@ async def main(page: ft.Page):
     my_avatar = parse_avatar(await prefs.get("iai.avatar"))
 
     # ---- 音声（Web配信では音声拡張が無いため無効化）----
-    wind = slap = win_au = lose_au = foul_au = None
+    wind = slap = signal_au = win_au = lose_au = foul_au = clear_au = None
     if not IS_WEB:
         wind = fa.Audio(src="/wind.wav", autoplay=not muted, volume=0.35,
                         release_mode=fa.ReleaseMode.LOOP)
         slap = fa.Audio(src="/slap.wav", autoplay=False, volume=1.0)
+        signal_au = fa.Audio(src="/signal.wav", autoplay=False, volume=1.0)
         win_au = fa.Audio(src="/win.wav", autoplay=False, volume=0.85)
         lose_au = fa.Audio(src="/lose.wav", autoplay=False, volume=0.85)
         foul_au = fa.Audio(src="/foul.wav", autoplay=False, volume=0.8)
-        for a in (wind, slap, win_au, lose_au, foul_au):
+        clear_au = fa.Audio(src="/clear.wav", autoplay=False, volume=0.9)
+        for a in (wind, slap, signal_au, win_au, lose_au, foul_au, clear_au):
             page.services.append(a)
 
     def play(a):
@@ -485,6 +759,65 @@ async def main(page: ft.Page):
     def play_slap():
         play(slap)
 
+    def play_signal():
+        play(signal_au or slap)
+
+    async def fade_bgm(target: float, steps: int = 6, delay: float = 0.05):
+        if wind is None or muted:
+            return
+        try:
+            start = getattr(wind, "volume", 0.35) or 0.35
+            for i in range(1, steps + 1):
+                wind.volume = start + (target - start) * (i / steps)
+                await asyncio.sleep(delay)
+        except Exception:
+            pass
+
+    async def battle_flash(color: str, peak: float = 0.85, hold: float = 0.06):
+        flash = ft.Container(expand=True, bgcolor=color, opacity=0.0)
+        page.overlay.append(flash)
+        page.update()
+        flash.opacity = peak
+        page.update()
+        await asyncio.sleep(hold)
+        flash.opacity = 0.0
+        page.update()
+        await asyncio.sleep(0.04)
+        if flash in page.overlay:
+            page.overlay.remove(flash)
+        page.update()
+
+    async def battle_deploy_banner(label: str, sub_label: str):
+        banner = ft.Container(
+            expand=True,
+            gradient=ft.LinearGradient(
+                begin=ft.Alignment(0, -1), end=ft.Alignment(0, 1),
+                colors=["#4A0810", "#080408", "#050508"],
+            ),
+            content=ft.Column(
+                [
+                    ft.Text("━━ 出陣 ━━", size=14, color=PALETTE["accent2"],
+                            weight=ft.FontWeight.BOLD),
+                    ft.Text(label, size=42, weight=ft.FontWeight.BOLD,
+                            color=PALETTE["accent"]),
+                    ft.Text(sub_label, size=16, color=PALETTE["muted"]),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=8,
+            ),
+        )
+        page.overlay.append(banner)
+        page.update()
+        await asyncio.sleep(1.0)
+        banner.opacity = 0.0
+        banner.animate_opacity = ft.Animation(280, ft.AnimationCurve.EASE_IN)
+        page.update()
+        await asyncio.sleep(0.3)
+        if banner in page.overlay:
+            page.overlay.remove(banner)
+        page.update()
+
     # ---- 進行状態 ----
     state = VS
     token = 0
@@ -494,7 +827,7 @@ async def main(page: ft.Page):
     opponent: dict = {}
     current_opponents: list[dict] = []
 
-    root = ft.Container(expand=True, alignment=ft.Alignment(0, 0))
+    root = ft.Container(expand=True, alignment=ft.Alignment(0, 0), padding=safe_pad())
 
     # ================= 共通の小物 =================
     def mute_icon():
@@ -521,86 +854,228 @@ async def main(page: ft.Page):
         return b
 
     # ================= ゲーム画面の部品（使い回し）=================
-    my_name_text = ft.Text(player_name, size=16, weight=ft.FontWeight.BOLD,
-                           color=ft.Colors.CYAN_300)
-    opp_name_text = ft.Text("—", size=16, weight=ft.FontWeight.BOLD,
-                            color=ft.Colors.RED_300, text_align=ft.TextAlign.RIGHT)
-    opp_time_text = ft.Text("", size=12, color=ft.Colors.RED_200,
+    my_name_text = ft.Text(player_name, size=14, weight=ft.FontWeight.BOLD,
+                           color=PALETTE["cyan"])
+    opp_name_text = ft.Text("—", size=14, weight=ft.FontWeight.BOLD,
+                            color=PALETTE["accent2"], text_align=ft.TextAlign.RIGHT)
+    opp_time_text = ft.Text("", size=11, color=ft.Colors.RED_200,
                             text_align=ft.TextAlign.RIGHT)
-    my_av_holder = ft.Container(width=46, height=46, border_radius=6,
-                                bgcolor=ft.Colors.GREY_800, alignment=ft.Alignment(0, 0))
-    opp_av_holder = ft.Container(width=46, height=46, border_radius=6,
-                                 bgcolor=ft.Colors.GREY_800, alignment=ft.Alignment(0, 0))
+    my_av_holder = ft.Container(width=52, height=52, border_radius=12,
+                                bgcolor=PALETTE["surface2"], alignment=ft.Alignment(0, 0))
+    opp_av_holder = ft.Container(width=52, height=52, border_radius=12,
+                                 bgcolor=PALETTE["surface2"], alignment=ft.Alignment(0, 0))
 
     def render_avatar(holder: ft.Container, strokes: list):
-        holder.content = avatar_control(strokes, 46)
+        sz = int(holder.width or 52)
+        holder.content = avatar_control(strokes, sz)
 
     versus_banner = ft.Container(
-        height=72, bgcolor=ft.Colors.GREY_900,
-        content=ft.Stack(controls=[
-            ft.Container(content=ft.Text("VS", size=24, weight=ft.FontWeight.BOLD,
-                                         color=ft.Colors.AMBER),
-                         left=0, right=0, top=0, bottom=0, alignment=ft.Alignment(0, 0)),
-            ft.Container(left=10, top=6, bottom=6,
-                         content=ft.Row([my_av_holder, my_name_text], spacing=6,
-                                        vertical_alignment=ft.CrossAxisAlignment.CENTER)),
-            ft.Container(right=10, top=6, bottom=6,
-                         content=ft.Row([
-                             ft.Column([opp_name_text, opp_time_text], spacing=0,
-                                       horizontal_alignment=ft.CrossAxisAlignment.END),
-                             opp_av_holder], spacing=6,
-                             vertical_alignment=ft.CrossAxisAlignment.CENTER)),
-        ]))
+        height=84,
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment(-1, 0), end=ft.Alignment(1, 0),
+            colors=["#1A0810", PALETTE["surface"], "#101828"],
+        ),
+        border=ft.Border.only(bottom=ft.BorderSide(2, PALETTE["accent2"])),
+        content=ft.Stack(
+            controls=[
+                ft.Container(
+                    content=ft.Container(
+                        width=48, height=48, border_radius=24,
+                        bgcolor="#2A1018",
+                        border=ft.Border.all(3, PALETTE["accent2"]),
+                        shadow=ft.BoxShadow(blur_radius=16, color="#FF174466"),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Text("VS", size=18, weight=ft.FontWeight.BOLD,
+                                        color=PALETTE["accent"]),
+                    ),
+                    left=0, right=0, top=0, bottom=0, alignment=ft.Alignment(0, 0),
+                ),
+                ft.Container(
+                    left=12, top=8, bottom=8,
+                    content=ft.Row([my_av_holder, my_name_text], spacing=8,
+                                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ),
+                ft.Container(
+                    right=12, top=8, bottom=8,
+                    content=ft.Row([
+                        ft.Column([opp_name_text, opp_time_text], spacing=0,
+                                  horizontal_alignment=ft.CrossAxisAlignment.END),
+                        opp_av_holder], spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ),
+            ],
+        ),
+    )
     render_avatar(my_av_holder, my_avatar)
     render_avatar(opp_av_holder, [])
 
-    info = ft.Text(size=13, color=ft.Colors.WHITE54, text_align=ft.TextAlign.CENTER)
-    head = ft.Text(size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE,
+    info = ft.Text(size=12, color=PALETTE["muted"], text_align=ft.TextAlign.CENTER)
+    head = ft.Text(size=22, weight=ft.FontWeight.BOLD, color=PALETTE["text"],
                    text_align=ft.TextAlign.CENTER)
-    iza_image = ft.Image(src="/iza.png", width=420, fit=ft.BoxFit.CONTAIN, visible=False)
-    big = ft.Text(size=110, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE,
+    iza_image = ft.Image(src="/iza.png", fit=ft.BoxFit.CONTAIN, visible=False)
+    big = ft.Text(size=100, weight=ft.FontWeight.BOLD, color=PALETTE["text"],
                   text_align=ft.TextAlign.CENTER)
-    streak_banner = ft.Text(size=22, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER,
-                            text_align=ft.TextAlign.CENTER)
-    sub = ft.Text(size=16, color=ft.Colors.WHITE70, text_align=ft.TextAlign.CENTER)
+    streak_banner = ft.Container(
+        visible=False,
+        padding=ft.Padding(14, 6, 14, 6),
+        border_radius=20,
+        bgcolor="#2A2210",
+        border=ft.Border.all(1, PALETTE["accent"]),
+        content=ft.Text(size=15, weight=ft.FontWeight.BOLD, color=PALETTE["accent"],
+                        text_align=ft.TextAlign.CENTER),
+    )
+    sub = ft.Text(size=15, color=PALETTE["muted"], text_align=ft.TextAlign.CENTER)
 
-    continue_btn = ft.FilledButton(content=ft.Text("続ける", size=16), width=150,
-                                   height=48,
-                                   on_click=lambda e: page.run_task(play_round))
-    title_btn = ft.OutlinedButton(content=ft.Text("タイトルへ", size=16), width=150,
-                                  height=48,
-                                  on_click=lambda e: page.run_task(back_to_title))
-    end_buttons = ft.Row([continue_btn, title_btn], visible=False, spacing=14,
-                         alignment=ft.MainAxisAlignment.CENTER)
+    continue_btn = ft.FilledButton(
+        content=ft.Text("続ける", size=16, weight=ft.FontWeight.BOLD),
+        width=160, height=MIN_TAP,
+        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=14)),
+        on_click=lambda e: page.run_task(play_round),
+    )
+    title_btn = ft.OutlinedButton(
+        content=ft.Text("タイトルへ", size=16),
+        width=160, height=MIN_TAP,
+        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=14)),
+        on_click=lambda e: page.run_task(back_to_title),
+    )
+    end_buttons = ft.Row([continue_btn, title_btn], visible=False, spacing=12,
+                         alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
     stage = ft.Container(
-        expand=True, alignment=ft.Alignment(0, 0), bgcolor=ft.Colors.BLACK,
-        content=ft.Column(alignment=ft.MainAxisAlignment.CENTER,
-                          horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8,
-                          controls=[info, head, iza_image, big, streak_banner, sub,
-                                    ft.Container(height=6), end_buttons]))
+        expand=True, alignment=ft.Alignment(0, 0), bgcolor=PALETTE["void"],
+        ink=True,
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment(0, -1), end=ft.Alignment(0, 1),
+            colors=["#1A0810", PALETTE["void"], "#080C18"],
+        ),
+        content=ft.Column(
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=10,
+            controls=[info, head, iza_image, big, streak_banner, sub,
+                      ft.Container(height=8), end_buttons],
+        ),
+    )
+
+    def set_streak(text: str, color=PALETTE["accent"], visible: bool = True):
+        streak_banner.content.value = text
+        streak_banner.content.color = color
+        streak_banner.visible = visible and bool(text)
 
     async def back_to_title(e=None):
         nonlocal token
         token += 1  # 進行中のラウンドを無効化
+        await fade_bgm(0.35, steps=4)
         await show_title()
 
-    game_view = ft.Column(expand=True, spacing=0, controls=[
-        ft.Container(padding=8, bgcolor=ft.Colors.GREY_900, content=ft.Row(
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
-                ft.TextButton("◀ タイトル", on_click=lambda e: page.run_task(back_to_title)),
-                new_mute_button(),
-            ])),
-        versus_banner,
-        stage,
-    ])
+    game_top_bar = mobile_top_bar(page, "◀ タイトル", back_to_title, new_mute_button())
+
+    def sync_game_chrome():
+        immersive = state in (IZA, WAITING, GO, REVEAL)
+        game_top_bar.visible = not immersive
+        versus_banner.visible = not immersive
+
+    game_chrome = ft.Column([game_top_bar, versus_banner], spacing=0)
+
+    game_view = ft.Column(expand=True, spacing=0, controls=[game_chrome, stage])
 
     # ================= 画面遷移 =================
-    async def show_title():
+    splash_active = {"v": False}
+
+    async def show_splash():
         nonlocal state
         state = VS
-        name_field = ft.TextField(label="ニックネーム", value=player_name,
-                                  dense=True, width=220, max_length=16)
+        splash_active["v"] = True
+        tok = id(object())
+        splash_active["token"] = tok
+
+        tap_label = ft.Text(
+            "TAP TO START",
+            size=18,
+            weight=ft.FontWeight.BOLD,
+            color=PALETTE["accent"],
+            text_align=ft.TextAlign.CENTER,
+            opacity=1.0,
+            animate_opacity=ft.Animation(500, ft.AnimationCurve.EASE_IN_OUT),
+        )
+
+        async def blink():
+            while splash_active["v"] and splash_active.get("token") == tok:
+                tap_label.opacity = 1.0
+                page.update()
+                await asyncio.sleep(0.75)
+                if not splash_active["v"]:
+                    break
+                tap_label.opacity = 0.25
+                page.update()
+                await asyncio.sleep(0.75)
+
+        async def on_tap(e):
+            splash_active["v"] = False
+            await show_mode_board()
+
+        splash = ft.GestureDetector(
+            on_tap=on_tap,
+            content=ft.Container(
+                expand=True,
+                content=ft.Stack(
+                    expand=True,
+                    controls=[
+                        ft.Image(
+                            src="/title_bg.png",
+                            expand=True,
+                            fit=ft.BoxFit.COVER,
+                        ),
+                        ft.Container(
+                            expand=True,
+                            gradient=ft.LinearGradient(
+                                begin=ft.Alignment(0, -1),
+                                end=ft.Alignment(0, 1),
+                                colors=["#00000088", "#00000044", "#000000CC"],
+                            ),
+                        ),
+                        ft.Container(
+                            expand=True,
+                            content=ft.Column(
+                                alignment=ft.MainAxisAlignment.CENTER,
+                                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                spacing=12,
+                                controls=[
+                                    ft.Text("居合デュエル", size=46, weight=ft.FontWeight.BOLD,
+                                            color="#FFF8F0",
+                                            text_align=ft.TextAlign.CENTER),
+                                    ft.Text("刹那の見切り", size=16, color=PALETTE["accent2"],
+                                            text_align=ft.TextAlign.CENTER),
+                                    ft.Text("── 一瞬の生死を刻む ──", size=12,
+                                            color=PALETTE["muted"],
+                                            text_align=ft.TextAlign.CENTER),
+                                    ft.Container(height=48),
+                                    tap_label,
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+            ),
+        )
+
+        root.content = splash
+        page.update()
+        page.run_task(blink)
+
+    async def show_mode_board():
+        nonlocal state
+        splash_active["v"] = False
+        state = VS
+        bw = mob_w(page, 0.96)
+
+        name_field = ft.TextField(
+            label="剣士の名", value=player_name,
+            dense=True, expand=True, max_length=16,
+            border_radius=8, bgcolor="#F8F0E0",
+            border_color="#C8A878",
+            color="#2A1810",
+        )
 
         async def on_name_change(e):
             nonlocal player_name
@@ -610,81 +1085,134 @@ async def main(page: ft.Page):
             await load_stats()
         name_field.on_change = on_name_change
 
-        stat_text = ft.Text("自己記録を確認中…", size=14, color=ft.Colors.AMBER,
+        stat_text = ft.Text("自己記録を確認中…", size=12, color="#5A4030",
                             text_align=ft.TextAlign.CENTER, weight=ft.FontWeight.BOLD)
 
         async def load_stats():
-            clr = "　CPU戦：クリア済み✓" if cpu_cleared else ""
+            clr = "　孤城突破：済 ✓" if cpu_cleared else ""
             best = await sb_my_best(player_name)
             if best is None:
-                stat_text.value = "まだ記録なし ― 最初の一閃を刻め" + clr
-                stat_text.color = ft.Colors.WHITE54
+                stat_text.value = "未だ一閃なし ― 掲示を選べ" + clr
             else:
                 rank = await sb_rank(best)
-                dan, color = dan_title(best)
+                dan, _ = dan_title(best)
                 rk = f"／ 全国 {rank} 位" if rank else ""
-                stat_text.value = f"自己ベスト {fmt_sec(best)}秒（段位：{dan}）{rk}{clr}"
-                stat_text.color = color
+                stat_text.value = f"自己ベスト {fmt_sec(best)}秒（{dan}）{rk}{clr}"
             page.update()
 
-        title_avatar = ft.Container(width=72, height=72, border_radius=8,
-                                    bgcolor=ft.Colors.GREY_800,
-                                    alignment=ft.Alignment(0, 0),
-                                    content=avatar_control(my_avatar, 72))
+        pw = bw * 0.44
+        ph = 108
+        papers = [
+            ft.Container(
+                left=bw * 0.06, top=52,
+                content=paper_notice(
+                    "孤城突破", "剣豪五人を斬り抜け", "破",
+                    PALETTE["accent2"], pw, ph, -4,
+                    lambda e: page.run_task(enter_game, "cpu")),
+            ),
+            ft.Container(
+                left=bw * 0.50, top=44,
+                content=paper_notice(
+                    "死闘", "ゴーストと連勝の戦", "戦",
+                    "#1E88E5", pw, ph, 3,
+                    lambda e: page.run_task(enter_game, "pvp")),
+            ),
+            ft.Container(
+                left=bw * 0.10, top=178,
+                content=paper_notice(
+                    "なぞり斬り", "太刀筋を見切れ", "斬",
+                    PALETTE["indigo"], pw, ph, 2,
+                    lambda e: page.run_task(show_trace)),
+            ),
+            ft.Container(
+                left=bw * 0.48, top=168,
+                content=paper_notice(
+                    "英名録", "全国の剣士記録", "録",
+                    PALETTE["accent"], pw, ph, -2,
+                    lambda e: page.run_task(show_ranking)),
+            ),
+            ft.Container(
+                left=bw * 0.28, top=298,
+                content=paper_notice(
+                    "自画像", "対戦時に相手へ表示", "像",
+                    "#6D4C41", pw * 0.92, ph * 0.9, 1,
+                    lambda e: page.run_task(show_draw)),
+            ),
+        ]
 
+        profile_paper = ft.Container(
+            width=bw * 0.88,
+            bgcolor="#F3EBD8",
+            border_radius=4,
+            padding=12,
+            border=ft.Border.all(1, "#C8B898"),
+            shadow=ft.BoxShadow(blur_radius=8, color="#00000044", offset=ft.Offset(2, 4)),
+            content=ft.Column(
+                spacing=8,
+                controls=[
+                    ft.Text("剣士登録札", size=13, weight=ft.FontWeight.BOLD, color="#2A1810"),
+                    ft.Row([name_field, new_mute_button()],
+                           vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    stat_text,
+                ],
+            ),
+        )
+
+        bulletin = edo_bulletin_board(page, papers)
+
+        root.bgcolor = PALETTE["bg"]
         root.content = ft.Column(
-            alignment=ft.MainAxisAlignment.CENTER,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=16,
-            scroll=ft.ScrollMode.AUTO, controls=[
-                ft.Text("刹那の見切り", size=40, weight=ft.FontWeight.BOLD,
-                        color=ft.Colors.WHITE),
-                ft.Text("― 居合ゴースト対戦 ―", size=16, color=ft.Colors.WHITE54),
-                title_avatar,
-                ft.Row([name_field, new_mute_button()],
-                       alignment=ft.MainAxisAlignment.CENTER),
-                stat_text,
-                ft.Container(height=6),
-                ft.FilledButton(content=ft.Text("CPU戦（突破式）", size=18),
-                                width=240, height=54,
-                                on_click=lambda e: page.run_task(enter_game, "cpu")),
-                ft.FilledButton(content=ft.Text("対人戦", size=18),
-                                width=240, height=54,
-                                on_click=lambda e: page.run_task(enter_game, "pvp")),
-                ft.FilledButton(content=ft.Text("なぞり斬り", size=18),
-                                width=240, height=54,
-                                style=ft.ButtonStyle(bgcolor=ft.Colors.INDIGO_400),
-                                on_click=lambda e: page.run_task(show_trace)),
-                ft.OutlinedButton(content=ft.Text("ランキング", size=18),
-                                  width=240, height=54,
-                                  on_click=lambda e: page.run_task(show_ranking)),
-                ft.OutlinedButton(content=ft.Text("自画像を描く", size=16),
-                                  width=240, height=46,
-                                  on_click=lambda e: page.run_task(show_draw)),
+            expand=True,
+            spacing=0,
+            scroll=ft.ScrollMode.AUTO,
+            controls=[
                 ft.Container(
-                    width=300, padding=12, border_radius=10,
-                    bgcolor=ft.Colors.GREY_900,
-                    content=ft.Column(spacing=4, controls=[
-                        ft.Text("― 操作方法 ―", size=13, weight=ft.FontWeight.BOLD,
-                                color=ft.Colors.AMBER, text_align=ft.TextAlign.CENTER),
-                        ft.Text("合図「！」が出た瞬間に画面をタップ／クリックして斬る",
-                                size=12, color=ft.Colors.WHITE70,
-                                text_align=ft.TextAlign.CENTER),
-                        ft.Text("早すぎるとフライング（未熟）。落ち着いて見切れ",
-                                size=12, color=ft.Colors.WHITE54,
-                                text_align=ft.TextAlign.CENTER),
-                        ft.Text("なぞり斬り：一瞬閃く太刀筋に沿って、まっすぐ斬る",
-                                size=12, color=ft.Colors.INDIGO_200,
-                                text_align=ft.TextAlign.CENTER),
-                    ])),
-                ft.Text("オンライン: 有効" if online() else "オフライン", size=12,
-                        color=ft.Colors.GREEN_300 if online() else ft.Colors.ORANGE_300),
-            ])
+                    padding=safe_pad(12, 8, 14),
+                    content=ft.Row(
+                        [
+                            ft.TextButton(
+                                "◀ タイトルへ",
+                                style=ft.ButtonStyle(color=PALETTE["muted"]),
+                                on_click=lambda e: page.run_task(show_splash),
+                            ),
+                            ft.Container(expand=True),
+                            ft.Text(
+                                "道場掲示板",
+                                size=15, weight=ft.FontWeight.BOLD,
+                                color=PALETTE["accent"],
+                            ),
+                        ],
+                    ),
+                ),
+                ft.Container(
+                    padding=ft.Padding(12, 0, 12, 8),
+                    content=profile_paper,
+                    alignment=ft.Alignment(0, 0),
+                ),
+                ft.Container(
+                    content=bulletin,
+                    alignment=ft.Alignment(0, 0),
+                ),
+                ft.Container(
+                    padding=safe_pad(8, 24, 14),
+                    content=ft.Text(
+                        "オンライン: 有効" if online() else "オフライン",
+                        size=12,
+                        color=PALETTE["green"] if online() else PALETTE["accent"],
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                ),
+            ],
+        )
         page.update()
         await load_stats()
 
+    async def show_title():
+        await show_mode_board()
+
     async def show_ranking():
-        board = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
-        title = ft.Text(size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
+        board = ft.Column(spacing=8, scroll=ft.ScrollMode.AUTO)
+        title = ft.Text(size=18, weight=ft.FontWeight.BOLD, color=PALETTE["text"])
         view = {"v": "time"}
 
         async def render():
@@ -694,101 +1222,127 @@ async def main(page: ft.Page):
                 title.value = "タイムランキング（速い順）"
                 rows = await sb_top(15)
                 if not rows:
-                    board.controls.append(ft.Text("記録なし / オフライン",
-                                                  color=ft.Colors.WHITE54))
+                    board.controls.append(ft.Text("記録なし / オフライン", color=PALETTE["muted"]))
                 else:
                     for i, row in enumerate(rows):
                         rk = medals[i] if i < 3 else f"{i + 1}."
                         mine = row["name"] == player_name
-                        board.controls.append(ft.Row([
-                            ft.Text(rk, width=34, color=ft.Colors.AMBER),
-                            ft.Text(row["name"], expand=True,
-                                    color=ft.Colors.CYAN_200 if mine else ft.Colors.WHITE,
-                                    weight=ft.FontWeight.BOLD if mine else None),
-                            ft.Text(f"{fmt_sec(row['reaction_ms'])}秒",
-                                    color=ft.Colors.CYAN_200)]))
+                        board.controls.append(rank_card(
+                            rk, row["name"], f"{fmt_sec(row['reaction_ms'])}秒",
+                            mine, PALETTE["cyan"]))
             elif view["v"] == "streak":
                 title.value = "対人戦 連勝ランキング"
                 rows = await sb_streak_top(15)
                 if not rows:
-                    board.controls.append(ft.Text("記録なし / オフライン",
-                                                  color=ft.Colors.WHITE54))
+                    board.controls.append(ft.Text("記録なし / オフライン", color=PALETTE["muted"]))
                 else:
                     for i, row in enumerate(rows):
                         rk = medals[i] if i < 3 else f"{i + 1}."
                         mine = row["name"] == player_name
-                        board.controls.append(ft.Row([
-                            ft.Text(rk, width=34, color=ft.Colors.AMBER),
-                            ft.Text(row["name"], expand=True,
-                                    color=ft.Colors.CYAN_200 if mine else ft.Colors.WHITE,
-                                    weight=ft.FontWeight.BOLD if mine else None),
-                            ft.Text(f"{row['streak']}連勝", color=ft.Colors.ORANGE_300)]))
+                        board.controls.append(rank_card(
+                            rk, row["name"], f"{row['streak']}連勝",
+                            mine, PALETTE["accent"]))
             elif view["v"] == "trace":
                 title.value = "なぞり斬り 斬撃力（大きい順）"
                 rows = await sb_top(15, bucket=TRACE_BUCKET)
                 if not rows:
-                    board.controls.append(ft.Text("記録なし / オフライン",
-                                                  color=ft.Colors.WHITE54))
+                    board.controls.append(ft.Text("記録なし / オフライン", color=PALETTE["muted"]))
                 else:
                     for i, row in enumerate(rows):
                         rk = medals[i] if i < 3 else f"{i + 1}."
                         mine = row["name"] == player_name
-                        board.controls.append(ft.Row([
-                            ft.Text(rk, width=34, color=ft.Colors.AMBER),
-                            ft.Text(row["name"], expand=True,
-                                    color=ft.Colors.CYAN_200 if mine else ft.Colors.WHITE,
-                                    weight=ft.FontWeight.BOLD if mine else None),
-                            ft.Text(f"{TRACE_BASE - row['reaction_ms']}",
-                                    color=ft.Colors.INDIGO_200)]))
+                        board.controls.append(rank_card(
+                            rk, row["name"], str(TRACE_BASE - row["reaction_ms"]),
+                            mine, PALETTE["indigo"]))
             page.update()
 
         async def switch(v: str):
             view["v"] = v
+            tab_style()
             await render()
 
-        time_btn = ft.FilledButton(content=ft.Text("タイム", size=14),
-                                   on_click=lambda e: page.run_task(switch, "time"))
-        streak_btn = ft.FilledButton(content=ft.Text("連勝", size=14),
-                                     on_click=lambda e: page.run_task(switch, "streak"))
-        trace_btn = ft.FilledButton(content=ft.Text("なぞり斬り", size=14),
-                                    on_click=lambda e: page.run_task(switch, "trace"))
+        tab_btns: dict[str, ft.Container] = {}
 
-        root.content = ft.Column(expand=True, spacing=10, controls=[
-            ft.Container(height=12),
-            ft.Row([time_btn, streak_btn, trace_btn],
-                   alignment=ft.MainAxisAlignment.CENTER, spacing=10),
-            ft.Container(content=title, alignment=ft.Alignment(0, 0)),
-            ft.Container(expand=True, padding=16, content=board),
-            ft.Row([ft.TextButton("◀ タイトルへ戻る",
-                                  on_click=lambda e: page.run_task(show_title))],
-                   alignment=ft.MainAxisAlignment.CENTER),
-        ])
+        def tab_style():
+            for key, btn in tab_btns.items():
+                sel = view["v"] == key
+                btn.bgcolor = PALETTE["accent"] if sel else PALETTE["surface2"]
+                btn.border = ft.Border.all(2 if sel else 1,
+                                           PALETTE["accent"] if sel else PALETTE["line"])
+                btn.content.color = "#1A1200" if sel else PALETTE["text"]
+                btn.content.weight = ft.FontWeight.BOLD if sel else None
+
+        def tab_btn(label: str, key: str) -> ft.Container:
+            btn = ft.Container(
+                content=ft.Text(label, size=13, color=PALETTE["text"]),
+                width=96, height=MIN_TAP,
+                border_radius=12,
+                alignment=ft.Alignment(0, 0),
+                bgcolor=PALETTE["surface2"],
+                border=ft.Border.all(1, PALETTE["line"]),
+                ink=True,
+                on_click=lambda e, k=key: page.run_task(switch, k),
+            )
+            tab_btns[key] = btn
+            return btn
+
+        root.content = ft.Column(
+            expand=True,
+            spacing=0,
+            controls=[
+                mobile_top_bar(page, "◀ タイトル", show_title, new_mute_button()),
+                ft.Container(
+                    expand=True,
+                    padding=safe_pad(8, 20, 16),
+                    content=ft.Column(
+                        expand=True,
+                        spacing=12,
+                        controls=[
+                            ft.Row(
+                                [tab_btn("タイム", "time"), tab_btn("連勝", "streak"),
+                                 tab_btn("なぞり斬り", "trace")],
+                                alignment=ft.MainAxisAlignment.CENTER,
+                                spacing=8,
+                                wrap=True,
+                            ),
+                            title,
+                            ft.Container(expand=True, content=board),
+                        ],
+                    ),
+                ),
+            ],
+        )
         page.update()
+        tab_style()
         await render()
 
     async def show_draw():
         nonlocal state
         state = VS
+        draw_size = min(CANVAS_SIZE, int(mob_w(page, 0.88)))
+        scale = draw_size / CANVAS_SIZE
         work = [{"c": s.get("c", "#FFFFFF"), "w": s.get("w", 6),
                  "p": [list(p) for p in s.get("p", [])]} for s in my_avatar]
         pen = {"c": "#111111", "w": 3}
         draw_canvas = cv.Canvas([])
-        canvas_box = ft.Container(width=CANVAS_SIZE, height=CANVAS_SIZE,
+        canvas_box = ft.Container(width=draw_size, height=draw_size,
                                   bgcolor=ft.Colors.WHITE,
                                   clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                                  border_radius=12,
                                   content=draw_canvas)
 
         def stroke_shapes(st: dict) -> list:
             out: list = []
             pts = st["p"]
-            paint = ft.Paint(color=st["c"], stroke_width=st["w"],
+            sw = max(1.0, st["w"] * scale)
+            paint = ft.Paint(color=st["c"], stroke_width=sw,
                              style=ft.PaintingStyle.STROKE, stroke_cap=ft.StrokeCap.ROUND)
             if len(pts) == 1:
-                out.append(cv.Circle(pts[0][0], pts[0][1], st["w"] / 2,
+                out.append(cv.Circle(pts[0][0] * scale, pts[0][1] * scale, sw / 2,
                                      ft.Paint(color=st["c"])))
             for i in range(1, len(pts)):
-                out.append(cv.Line(pts[i - 1][0], pts[i - 1][1],
-                                   pts[i][0], pts[i][1], paint))
+                out.append(cv.Line(pts[i - 1][0] * scale, pts[i - 1][1] * scale,
+                                   pts[i][0] * scale, pts[i][1] * scale, paint))
             return out
 
         def rebuild():
@@ -802,6 +1356,12 @@ async def main(page: ft.Page):
         def clamp(v) -> float:
             return max(0.0, min(float(CANVAS_SIZE), float(v)))
 
+        def from_touch(x, y) -> tuple[float, float]:
+            return clamp(x / scale), clamp(y / scale)
+
+        def to_disp(x, y) -> tuple[float, float]:
+            return x * scale, y * scale
+
         # このFletではドラッグ開始で tap_down が出ないので pan_start で起点を取り、
         # pan_update の絶対座標 local_position で線を伸ばす
         pos = {"x": 0.0, "y": 0.0, "n": 0}
@@ -809,10 +1369,11 @@ async def main(page: ft.Page):
         FLUSH_EVERY = 3  # 数点ごとにまとめて描画更新（送信回数を削減）
 
         def start_stroke(x, y):
-            x, y = clamp(x), clamp(y)
+            x, y = from_touch(x, y)
             pos["x"], pos["y"], pos["n"] = x, y, 0
+            dx, dy = to_disp(x, y)
             work.append({"c": pen["c"], "w": pen["w"], "p": [[x, y]]})
-            draw_canvas.shapes.append(cv.Circle(x, y, pen["w"] / 2,
+            draw_canvas.shapes.append(cv.Circle(dx, dy, pen["w"] * scale / 2,
                                                 ft.Paint(color=pen["c"])))
             draw_canvas.update()
 
@@ -827,13 +1388,15 @@ async def main(page: ft.Page):
             if not work:
                 start_stroke(e.local_position.x, e.local_position.y)
                 return
-            nx = clamp(e.local_position.x)
-            ny = clamp(e.local_position.y)
+            nx, ny = from_touch(e.local_position.x, e.local_position.y)
             if abs(nx - pos["x"]) < MIN_DIST and abs(ny - pos["y"]) < MIN_DIST:
                 return
-            paint = ft.Paint(color=work[-1]["c"], stroke_width=work[-1]["w"],
+            sw = max(1.0, work[-1]["w"] * scale)
+            paint = ft.Paint(color=work[-1]["c"], stroke_width=sw,
                              style=ft.PaintingStyle.STROKE, stroke_cap=ft.StrokeCap.ROUND)
-            draw_canvas.shapes.append(cv.Line(pos["x"], pos["y"], nx, ny, paint))
+            x1, y1 = to_disp(pos["x"], pos["y"])
+            x2, y2 = to_disp(nx, ny)
+            draw_canvas.shapes.append(cv.Line(x1, y1, x2, y2, paint))
             work[-1]["p"].append([nx, ny])
             pos["x"], pos["y"] = nx, ny
             pos["n"] += 1
@@ -859,8 +1422,8 @@ async def main(page: ft.Page):
             page.update()
 
         def color_dot(c: str) -> ft.Control:
-            cont = ft.Container(width=30, height=30, bgcolor=c, border_radius=15,
-                                border=ft.Border.all(1, ft.Colors.WHITE24),
+            cont = ft.Container(width=MIN_TAP, height=MIN_TAP, bgcolor=c, border_radius=24,
+                                border=ft.Border.all(1, PALETTE["line"]),
                                 animate_scale=ft.Animation(120),
                                 on_click=lambda e, col=c: select_color(col))
             color_dots.append((c, cont))
@@ -886,10 +1449,11 @@ async def main(page: ft.Page):
 
         def width_chip(label: str, w: int) -> ft.Control:
             chip = ft.Container(
-                content=ft.Text(label, size=16, color=ft.Colors.WHITE),
-                width=56, height=40, border_radius=8,
-                alignment=ft.Alignment(0, 0), bgcolor=ft.Colors.WHITE10,
-                border=ft.Border.all(1, ft.Colors.WHITE24),
+                content=ft.Text(label, size=16, color=PALETTE["text"]),
+                width=72, height=MIN_TAP, border_radius=12,
+                alignment=ft.Alignment(0, 0), bgcolor=PALETTE["surface2"],
+                border=ft.Border.all(1, PALETTE["line"]),
+                ink=True,
                 on_click=lambda e, ww=w: select_width(ww))
             width_chips.append((w, chip))
             return chip
@@ -913,24 +1477,40 @@ async def main(page: ft.Page):
             await show_title()
 
         root.content = ft.Column(
-            alignment=ft.MainAxisAlignment.CENTER,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12,
-            scroll=ft.ScrollMode.AUTO, controls=[
-                ft.Container(height=8),
-                ft.Text("自画像を描こう", size=24, weight=ft.FontWeight.BOLD,
-                        color=ft.Colors.WHITE),
-                ft.Text("ドラッグして描く。対戦で相手に表示されるよ",
-                        size=12, color=ft.Colors.WHITE54),
-                ft.Container(content=gd, border=ft.Border.all(2, ft.Colors.GREY_700)),
-                palette,
-                widths,
-                ft.Row([
-                    ft.OutlinedButton("クリア", on_click=clear_canvas),
-                    ft.FilledButton(content=ft.Text("保存", size=16),
-                                    on_click=lambda e: page.run_task(save_avatar, e)),
-                    ft.TextButton("戻る", on_click=lambda e: page.run_task(show_title)),
-                ], alignment=ft.MainAxisAlignment.CENTER, spacing=10),
-            ])
+            expand=True,
+            spacing=0,
+            controls=[
+                mobile_top_bar(page, "◀ タイトル", show_title, new_mute_button()),
+                ft.Container(
+                    expand=True,
+                    padding=safe_pad(8, 24, 16),
+                    content=ft.Column(
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=14,
+                        scroll=ft.ScrollMode.AUTO,
+                        controls=[
+                            ft.Text("自画像を描こう", size=22, weight=ft.FontWeight.BOLD,
+                                    color=PALETTE["text"]),
+                            ft.Text("ドラッグして描く。対戦で相手に表示される",
+                                    size=12, color=PALETTE["muted"],
+                                    text_align=ft.TextAlign.CENTER),
+                            ft.Container(content=gd,
+                                         border=ft.Border.all(2, PALETTE["line"]),
+                                         border_radius=14),
+                            mob_card(palette, width=mob_w(page, 0.92)),
+                            mob_card(widths, width=mob_w(page, 0.92)),
+                            ft.Row([
+                                ft.OutlinedButton("クリア", height=MIN_TAP,
+                                                  on_click=clear_canvas),
+                                ft.FilledButton(content=ft.Text("保存", size=16),
+                                                height=MIN_TAP,
+                                                on_click=lambda e: page.run_task(save_avatar, e)),
+                            ], alignment=ft.MainAxisAlignment.CENTER, spacing=12, wrap=True),
+                        ],
+                    ),
+                ),
+            ],
+        )
         page.update()
         select_color(pen["c"])
         select_width(pen["w"])
@@ -938,14 +1518,16 @@ async def main(page: ft.Page):
     async def show_trace():
         # ===== なぞり斬り：一瞬閃く太刀筋に沿って、いかに「まっすぐ」斬れるかで競う =====
         nonlocal state
+        await battle_deploy_banner("なぞり斬り", "太刀筋を見切れ")
         state = VS
         rs = {"v": 0, "streak": 0, "guide": None, "opp": {},
               "pts": [], "t0": None, "last": None,
               "active": False, "done": False, "n": 0}
         ghosts: list[dict] = []
         MIN_D = 3.0
-        S = float(TRACE_SIZE)
-        PAD = 48.0  # 白紙の外側にもジェスチャ判定を広げる余白
+        S = float(min(TRACE_SIZE, int(mob_w(page, 0.92))))
+        scale_t = S / TRACE_SIZE
+        PAD = 48.0 * scale_t  # 白紙の外側にもジェスチャ判定を広げる余白
 
         you_label = ft.Text(player_name, size=15, weight=ft.FontWeight.BOLD,
                             color=ft.Colors.CYAN_300)
@@ -984,9 +1566,9 @@ async def main(page: ft.Page):
 
         board_canvas = cv.Canvas([])
         board = ft.Container(
-            width=TRACE_SIZE, height=TRACE_SIZE, bgcolor=ft.Colors.WHITE,
-            border_radius=8, clip_behavior=ft.ClipBehavior.HARD_EDGE,
-            border=ft.Border.all(2, ft.Colors.GREY_700), content=board_canvas)
+            width=S, height=S, bgcolor=ft.Colors.WHITE,
+            border_radius=12, clip_behavior=ft.ClipBehavior.HARD_EDGE,
+            border=ft.Border.all(2, PALETTE["line"]), content=board_canvas)
         # 白紙の外側にも当たり判定を広げる（枠外から始めても枠内に入れば描ける）
         pad_box = ft.Container(width=S + 2 * PAD, height=S + 2 * PAD,
                                bgcolor=ft.Colors.BLACK, alignment=ft.Alignment(0, 0),
@@ -1099,11 +1681,13 @@ async def main(page: ft.Page):
         gd = ft.GestureDetector(content=pad_box, on_pan_start=on_start,
                                 on_pan_update=on_update, on_pan_end=on_end)
 
-        cont_btn = ft.FilledButton(content=ft.Text("もう一度", size=17), width=160,
-                                   height=54, visible=False,
+        cont_btn = ft.FilledButton(content=ft.Text("もう一度", size=16), width=168,
+                                   height=MIN_TAP, visible=False,
+                                   style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=14)),
                                    on_click=lambda e: page.run_task(run_round))
-        back_btn = ft.OutlinedButton(content=ft.Text("タイトルへ", size=17), width=160,
-                                     height=54, visible=False,
+        back_btn = ft.OutlinedButton(content=ft.Text("タイトルへ", size=16), width=168,
+                                     height=MIN_TAP, visible=False,
+                                     style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=14)),
                                      on_click=lambda e: page.run_task(leave))
 
         def setup():
@@ -1311,23 +1895,48 @@ async def main(page: ft.Page):
             await show_title()
 
         root.content = ft.Column(
-            expand=True, spacing=8, scroll=ft.ScrollMode.AUTO,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER, controls=[
-                ft.Container(padding=8, bgcolor=ft.Colors.GREY_900,
-                             content=ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                            controls=[
-                                 ft.TextButton("◀ タイトル",
-                                               on_click=lambda e: page.run_task(leave)),
-                                 new_mute_button()])),
-                ft.Row([you_label, ft.Text("VS", size=16, color=ft.Colors.AMBER,
-                                           weight=ft.FontWeight.BOLD), opp_label],
-                       alignment=ft.MainAxisAlignment.CENTER, spacing=12),
-                gd,
-                status, score_panel,
-                ft.Row([cont_btn, back_btn], spacing=12,
-                       alignment=ft.MainAxisAlignment.CENTER),
-                streak_t, detail,
-            ])
+            expand=True,
+            spacing=0,
+            controls=[
+                mobile_top_bar(page, "◀ タイトル", leave, new_mute_button()),
+                ft.Container(
+                    expand=True,
+                    padding=safe_pad(8, 20, 12),
+                    content=ft.Column(
+                        expand=True,
+                        spacing=10,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        scroll=ft.ScrollMode.AUTO,
+                        controls=[
+                            mob_card(
+                                ft.Row(
+                                    [you_label,
+                                     ft.Container(
+                                         width=40, height=40, border_radius=20,
+                                         bgcolor=PALETTE["surface2"],
+                                         border=ft.Border.all(2, PALETTE["accent"]),
+                                         alignment=ft.Alignment(0, 0),
+                                         content=ft.Text("VS", size=12, weight=ft.FontWeight.BOLD,
+                                                         color=PALETTE["accent"]),
+                                     ),
+                                     opp_label],
+                                    alignment=ft.MainAxisAlignment.CENTER,
+                                    spacing=12,
+                                ),
+                                width=mob_w(page, 0.96),
+                            ),
+                            gd,
+                            status,
+                            score_panel,
+                            ft.Row([cont_btn, back_btn], spacing=12,
+                                   alignment=ft.MainAxisAlignment.CENTER, wrap=True),
+                            streak_t,
+                            detail,
+                        ],
+                    ),
+                ),
+            ],
+        )
         page.update()
 
         g_rows = await sb_top(50, bucket=TRACE_BUCKET)
@@ -1342,7 +1951,11 @@ async def main(page: ft.Page):
         mode = m
         streak = 0
         my_name_text.value = player_name
+        label = "孤城突破" if m == "cpu" else "死闘"
+        sub_label = "剣豪を斬り抜け" if m == "cpu" else "ゴーストと勝負"
+        await battle_deploy_banner(label, sub_label)
         root.content = game_view
+        sync_game_chrome()
         page.update()
         if mode == "pvp":
             await fetch_opponents()
@@ -1474,18 +2087,18 @@ async def main(page: ft.Page):
         render_avatar(opp_av_holder, [])
 
         state = VS
-        stage.bgcolor = ft.Colors.BLACK
+        sync_game_chrome()
+        stage.bgcolor = PALETTE["bg"]
         iza_image.visible = False
         end_buttons.visible = False
-        big.color = ft.Colors.AMBER
-        streak_banner.color = ft.Colors.AMBER
+        big.color = PALETTE["accent"]
         if mode == "pvp" and streak >= 2:
-            streak_banner.value = f"🔥 {streak}連勝中"
+            set_streak(f"🔥 {streak}連勝中")
         elif mode == "cpu" and streak >= 1:
-            streak_banner.value = (f"⚔ {streak}/{CPU_CLEAR}人撃破 ― "
-                                   f"あと{CPU_CLEAR - streak}人")
+            set_streak(f"⚔ {streak}/{CPU_CLEAR}人撃破 ― あと{CPU_CLEAR - streak}人")
         else:
-            streak_banner.value = ""
+            set_streak("")
+        iza_image.width = mob_w(page, 0.9)
 
         # 相手の自画像を取得
         opp_av = parse_avatar(await sb_avatar_get(opponent["name"]))
@@ -1504,66 +2117,90 @@ async def main(page: ft.Page):
             if token != cur:
                 return
         else:
-            # 自画像なし（CPUの剣豪など）は従来の対戦カード
-            info.value = mode_label()
-            head.value = my_name_text.value
-            big.size = 80
+            # 自画像なし（CPUの剣豪など）は対戦カード
+            info.value = "── 強敵襲来 ──"
+            head.value = opponent["name"]
+            head.color = PALETTE["accent2"]
+            big.size = 56
             big.value = "VS"
-            sub.value = opponent["name"]
+            big.color = PALETTE["accent"]
+            sub.value = f"{my_name_text.value}　挑む"
+            sub.color = PALETTE["cyan"]
+            stage.gradient = ft.LinearGradient(
+                begin=ft.Alignment(0, -1), end=ft.Alignment(0, 1),
+                colors=["#3A1018", "#120810", "#0A1020"],
+            )
             page.update()
-            await asyncio.sleep(1.4)
+            await asyncio.sleep(1.6)
             if token != cur:
                 return
 
         # いざ、尋常に
         state = IZA
+        sync_game_chrome()
         head.value = ""
+        head.color = PALETTE["text"]
         big.value = ""
         sub.value = ""
-        streak_banner.value = ""
+        sub.color = PALETTE["muted"]
+        set_streak("")
+        stage.gradient = None
+        stage.bgcolor = "#0A080C"
         iza_image.visible = True
         page.update()
         await asyncio.sleep(1.2)
         if token != cur:
             return
 
-        # 静寂
+        # 静寂（画面・音ともに最小限）
         state = WAITING
+        sync_game_chrome()
         iza_image.visible = False
-        stage.bgcolor = ft.Colors.GREY_900
-        info.value = mode_label() + " ／ 待ち時間ランダム"
-        head.value = "‥‥静寂‥‥"
-        big.size = 100
-        big.value = "■"
-        big.color = ft.Colors.GREY_800
-        sub.value = "「！」が出るまで動くな"
+        stage.bgcolor = "#030305"
+        stage.gradient = None
+        info.value = ""
+        head.value = ""
+        head.color = "#2A2830"
+        big.size = 0
+        big.value = ""
+        sub.value = ""
+        sub.color = "#1E1C22"
         page.update()
-        await asyncio.sleep(max(0.2, random.uniform(random.choice(WAITS) - JITTER,
-                                                    random.choice(WAITS) + JITTER)))
+        page.run_task(fade_bgm, 0.0, 12, 0.05)
+        wait_sec = max(0.2, random.uniform(random.choice(WAITS) - JITTER,
+                                             random.choice(WAITS) + JITTER))
+        await asyncio.sleep(wait_sec)
         if token != cur or state != WAITING:
             return
+        page.run_task(fade_bgm, 0.35, 6, 0.04)
 
         # 合図！
         state = GO
+        sync_game_chrome()
         go_time = time.perf_counter()
+        await battle_flash("#FF1744", peak=0.75, hold=0.05)
         stage.bgcolor = ft.Colors.WHITE
+        stage.gradient = None
         info.value = ""
         head.value = ""
-        big.size = 220
+        big.size = 240
         big.value = "！"
         big.color = ft.Colors.RED_700
-        sub.value = ""
-        play_slap()
+        sub.value = "斬れ！！"
+        sub.color = ft.Colors.RED_900
+        play_signal()
         page.update()
 
     def foul():
         nonlocal state, token, streak
         token += 1
         state = FOUL
+        sync_game_chrome()
         prev = streak
         streak = 0  # フライングで終了（突破・連勝ともにリセット）
         play(foul_au)
-        stage.bgcolor = ft.Colors.AMBER_900
+        page.run_task(fade_bgm, 0.35, 4)
+        stage.bgcolor = "#3E2723"
         iza_image.visible = False
         info.value = ""
         head.value = "未熟……"
@@ -1571,10 +2208,9 @@ async def main(page: ft.Page):
         big.value = "\u2716"
         big.color = ft.Colors.WHITE
         if mode == "cpu" and prev > 0:
-            streak_banner.color = ft.Colors.WHITE54
-            streak_banner.value = f"フライングで終了 ― {prev}人抜き"
+            set_streak(f"フライングで終了 ― {prev}人抜き", PALETTE["muted"])
         else:
-            streak_banner.value = ""
+            set_streak("")
         sub.value = "斬る前に動いた（未熟）"
         opp_time_text.value = ""
         continue_btn.content.value = "再挑戦"
@@ -1585,6 +2221,55 @@ async def main(page: ft.Page):
         nonlocal state, token, streak, cpu_cleared
         you = round((time.perf_counter() - go_time) * 1000)
         cur = token = token + 1
+
+        # --- 「！」を斬る一閃（白背景の合図を真っ二つにして飛ばす）---
+        split_anim = ft.Animation(280, ft.AnimationCurve.EASE_OUT)
+        ex_top = ft.Text("！", size=220, weight=ft.FontWeight.BOLD,
+                         color=ft.Colors.RED_700, offset=ft.Offset(0, 0),
+                         rotate=ft.Rotate(0, alignment=ft.Alignment(0, 0)),
+                         animate_offset=split_anim, animate_rotation=split_anim,
+                         animate_opacity=split_anim)
+        ex_bot = ft.Text("！", size=220, weight=ft.FontWeight.BOLD,
+                         color=ft.Colors.RED_700, offset=ft.Offset(0, 0),
+                         rotate=ft.Rotate(0, alignment=ft.Alignment(0, 0)),
+                         animate_offset=split_anim, animate_rotation=split_anim,
+                         animate_opacity=split_anim)
+        blade = ft.Container(
+            width=1600, height=6, bgcolor=ft.Colors.CYAN_300, border_radius=4,
+            rotate=ft.Rotate(-0.62), scale=ft.Scale(scale_x=0.0),
+            animate_scale=ft.Animation(110, ft.AnimationCurve.EASE_OUT),
+            animate_opacity=ft.Animation(240, ft.AnimationCurve.EASE_OUT),
+            shadow=ft.BoxShadow(blur_radius=30, spread_radius=2,
+                                color=ft.Colors.CYAN_200))
+        cut_overlay = ft.Container(
+            expand=True, content=ft.Stack(controls=[
+                ft.Container(expand=True, alignment=ft.Alignment(0, 0), content=ex_top),
+                ft.Container(expand=True, alignment=ft.Alignment(0, 0), content=ex_bot),
+                ft.Container(expand=True, alignment=ft.Alignment(0, 0), content=blade),
+            ]))
+        big.value = ""  # 元の「！」は割れる演出に置き換える
+        page.overlay.append(cut_overlay)
+        page.update()
+        play_slap()  # 斬撃音
+        await asyncio.sleep(0.03)
+        blade.scale = ft.Scale(scale_x=1.0)  # 一閃が走る
+        page.update()
+        await asyncio.sleep(0.11)
+        # 真っ二つになって飛ぶ
+        ex_top.offset = ft.Offset(-0.18, -0.24)
+        ex_top.rotate = ft.Rotate(-0.38, alignment=ft.Alignment(0, 0))
+        ex_top.opacity = 0.0
+        ex_bot.offset = ft.Offset(0.18, 0.28)
+        ex_bot.rotate = ft.Rotate(0.38, alignment=ft.Alignment(0, 0))
+        ex_bot.opacity = 0.0
+        blade.opacity = 0.0
+        page.update()
+        await asyncio.sleep(0.26)
+        if cut_overlay in page.overlay:
+            page.overlay.remove(cut_overlay)
+        page.update()
+        if token != cur:
+            return
 
         if opponent.get("is_cpu"):
             cfg = opponent["cfg"]
@@ -1604,16 +2289,23 @@ async def main(page: ft.Page):
 
         # --- 抜刀演出（勝った方の刃が一閃）---
         state = REVEAL
+        sync_game_chrome()
         iza_image.visible = False
-        stage.bgcolor = ft.Colors.RED_900 if beat else ft.Colors.BLUE_GREY_800
-        head.value = "一閃！" if beat else f"{opponent['name']} の見切り"
-        big.size = 170
+        stage.gradient = None
+        stage.bgcolor = "#5A1018" if beat else "#0A1428"
+        head.value = "勝利の一閃！" if beat else f"{opponent['name']} の刃が先だった"
+        head.color = PALETTE["accent"] if beat else PALETTE["accent2"]
+        big.size = 180
         big.value = "斬"
-        big.color = ft.Colors.AMBER if beat else ft.Colors.RED_300
-        streak_banner.value = ""
+        big.color = PALETTE["accent"] if beat else PALETTE["accent2"]
+        set_streak("")
         info.value = ""
-        sub.value = ""
-        play(win_au if beat else lose_au)
+        sub.value = "剣が光を裂いた" if beat else "一歩及ばなかった…"
+        sub.color = PALETTE["muted"]
+        if cleared:
+            play(clear_au or win_au)
+        else:
+            play(win_au if beat else lose_au)
         page.update()
         await asyncio.sleep(0.85)
         if token != cur:
@@ -1621,45 +2313,41 @@ async def main(page: ft.Page):
 
         # --- 結果表示 ---
         state = RESULT
+        sync_game_chrome()
         if cleared:
-            stage.bgcolor = ft.Colors.AMBER_900
+            stage.bgcolor = "#4A3000"
+            head.value = "孤城突破！！"
+            head.color = PALETTE["accent"]
         else:
-            stage.bgcolor = ft.Colors.RED_900 if beat else ft.Colors.BLUE_GREY_900
-        big.size = 88
+            stage.bgcolor = "#5A1018" if beat else "#0A1428"
+            head.value = "撃破！" if beat else "討ち死に…"
+            head.color = PALETTE["accent"] if beat else PALETTE["muted"]
+        big.size = 104
         big.value = f"{fmt_sec(you)}秒"
-        big.color = ft.Colors.AMBER if beat else ft.Colors.WHITE
+        big.color = PALETTE["accent"] if beat else PALETTE["text"]
         if mode == "cpu":
             # 突破式：5人抜きでクリア（段位は併記）
             if cleared:
-                head.value = "クリア！"
-                streak_banner.color = ft.Colors.AMBER
-                streak_banner.value = f"🎉 {CPU_CLEAR}人抜き達成！（段位：{dan}）"
-                cont_label = "もう一度挑戦"
+                set_streak(f"🎉 {CPU_CLEAR}人斬り抜き！（段位：{dan}）")
+                cont_label = "再び挑む"
                 streak = 0  # 次は最初から
             elif beat:
-                head.value = "撃破！"
-                streak_banner.color = ft.Colors.AMBER
-                streak_banner.value = (f"⚔ {streak}/{CPU_CLEAR}人撃破！"
-                                       f"（段位：{dan}）あと{CPU_CLEAR - streak}人")
-                cont_label = "次の相手へ"
+                set_streak(f"⚔ {streak}/{CPU_CLEAR}人撃破！（{dan}）あと{CPU_CLEAR - streak}人")
+                cont_label = "次の敵へ"
             else:
-                head.value = "討ち取られた…"
-                streak_banner.color = ft.Colors.WHITE54
-                streak_banner.value = f"{prev}人で力尽きた…（クリアまで{CPU_CLEAR}人）"
-                cont_label = "再挑戦"
+                set_streak(f"力尽きた… {prev}人で終わり", PALETTE["muted"])
+                cont_label = "再起を期す"
             info.value = (f"あなた {fmt_sec(you)}秒（{dan}） ／ "
                           f"{opponent['name']} {fmt_sec(opp_ms)}秒")
         else:
             # 対人戦は「連勝数」が主役
-            head.value = "勝利" if beat else "敗北"
+            head.value = "勝利！" if beat else "敗北…"
             if beat:
-                streak_banner.color = ft.Colors.AMBER
-                streak_banner.value = f"🔥 {streak}連勝中！"
-                cont_label = "次の相手へ"
+                set_streak(f"🔥 {streak}連勝！剣は止まらぬ")
+                cont_label = "次の敵へ"
             else:
-                streak_banner.color = ft.Colors.WHITE54
-                streak_banner.value = "連勝ストップ…再起を期せ"
-                cont_label = "もう一度"
+                set_streak("連勝ストップ…血を拭え", PALETTE["muted"])
+                cont_label = "再起を期す"
             info.value = f"あなた {fmt_sec(you)}秒 ／ {opponent['name']} {fmt_sec(opp_ms)}秒"
         sub.value = f"{you} ms　記録を送信中..."
         page.update()
@@ -1688,8 +2376,13 @@ async def main(page: ft.Page):
 
     stage.on_click = handle_tap
 
+    def on_resize(e):
+        root.padding = safe_pad()
+        page.update()
+
+    page.on_resize = on_resize
     page.add(root)
-    await show_title()
+    await show_splash()
 
 
 generate_assets()
