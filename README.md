@@ -1,6 +1,11 @@
-# 刹那の見切り ― 居合ゴースト対戦
+# 居合デュエル ― 刹那の見切り
 
 Flet 製の反射神経＆斬撃ゲーム。Supabase をバックエンドにしたオンラインランキング・非同期対戦つき。
+
+## ポートフォリオ
+
+- 作品ページ: [koyomivanp.github.io/iai-duel/](https://koyomivanp.github.io/iai-duel/)
+- リポジトリ: [github.com/koyomivanp/iai-duel](https://github.com/koyomivanp/iai-duel)
 
 ## モード
 - **CPU戦（突破式）**: 1人倒すごとに相手が速くなる。5人抜きでクリア。
